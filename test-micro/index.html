@@ -23,7 +23,7 @@
   .haut { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   h1 { font-size: 20px; margin: 0; }
   #contexte { font-size: 16px; color: var(--doux); }
-  .modes { display: grid; grid-template-columns: 1fr 1fr 1.5fr; margin: 12px 0 16px; background: var(--fond); border-radius: 12px; padding: 3px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 16px; background: var(--fond); border-radius: 12px; padding: 3px; }
   .modes button { border: 0; background: none; border-radius: 10px; }
   .modes button[aria-pressed=true] { background: var(--encre); color: #fff; font-weight: 600; }
   #consigne { margin: 0; color: var(--doux); font-size: 16px; }
@@ -31,8 +31,6 @@
   #resultat { border-radius: 16px; background: var(--fond); padding: 14px 16px; min-height: 112px; }
   #etat { margin: 0; font-weight: 600; }
   #texte { margin: 4px 0 0; font-size: 21px; line-height: 1.3; overflow-wrap: anywhere; }
-  #champ { width: 100%; margin-top: 8px; padding: 10px 12px; font: 21px/1.3 -apple-system, system-ui, sans-serif; color: var(--encre);
-    background: #fff; border: 2px solid var(--micro); border-radius: 10px; resize: none; }
   .erreur #etat { color: var(--ecoute); }
   .ok #etat { color: var(--ok); }
   #bilan { margin: 14px 0 0; padding: 0; list-style: none; font-size: 16px; }
@@ -58,12 +56,10 @@
   <div class="modes" role="group" aria-label="Type d’écoute">
     <button data-mode="simple">Test A</button>
     <button data-mode="bip">Test B</button>
-    <button data-mode="clavier">Test C, clavier</button>
   </div>
   <p id="consigne"></p>
   <p id="phrase"></p>
-  <div id="resultat" aria-live="polite"><p id="etat"></p><p id="texte"></p>
-    <textarea id="champ" rows="3" hidden enterkeyhint="done" autocomplete="off" aria-label="Phrase dictée"></textarea></div>
+  <div id="resultat" aria-live="polite"><p id="etat"></p><p id="texte"></p></div>
   <ul id="bilan"></ul>
   <div class="outils"><button id="copier">Copier les résultats</button><button id="effacer">Effacer</button></div>
   <textarea id="rapport" readonly hidden aria-label="Résultats à copier"></textarea>
@@ -74,7 +70,6 @@
   </div>
 <script type="module">
 import { ecouter, disponible } from './ecoute.js?v=2';
-import { dicter } from './dictee.js?v=2';
 import { mettreAuPropre } from './texte.js?v=2';
 
 const PHRASES = [
@@ -96,9 +91,13 @@ const $ = (id) => document.getElementById(id);
 const ecranAccueil = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const contexte = ecranAccueil ? 'Écran d’accueil' : 'Navigateur';
 
-const vide = () => ({ mode: 'clavier', essais: [] });
+const vide = () => ({ mode: 'bip', essais: [] });
 let donnees;
 try { donnees = JSON.parse(localStorage.getItem(CLE)) ?? vide(); } catch { donnees = vide(); }
+if (donnees.mode === 'clavier') donnees.mode = 'bip';
+// Essais du premier test, gardés pour le rapport.
+let anciens = [];
+try { anciens = JSON.parse(localStorage.getItem('planning-voix:test-micro:v1'))?.essais ?? []; } catch { /* illisible */ }
 const sauver = () => { try { localStorage.setItem(CLE, JSON.stringify(donnees)); } catch { /* stockage plein ou refusé */ } };
 
 // Un essai est « après pause » si la page a été cachée (verrouillage, autre appli) depuis son ouverture.
@@ -139,20 +138,16 @@ const PRET = 'Prêt. Touche le micro et lis la phrase.';
 $('micro').onmousedown = (e) => e.preventDefault();
 $('micro').onclick = () => {
   if (arreter) { arreter(); return; }
-  if (donnees.mode !== 'clavier' && !disponible) { afficher('erreur', 'La reconnaissance vocale n’existe pas ici.'); return; }
+  if (!disponible) { afficher('erreur', 'La reconnaissance vocale n’existe pas ici.'); return; }
   const attendu = $('phrase').textContent;
   const { mode } = donnees;
   const phaseEssai = phase;
-  const titres = { prepare: 'Un instant…', clavier: 'Touche le micro du clavier, puis parle.', ecoute: 'Je t’écoute…', analyse: 'J’analyse…' };
-  const auClavier = mode === 'clavier';
-  $('champ').hidden = !auClavier;
-  arreter = (auClavier ? dicter : ecouter)({
+  const titres = { prepare: 'Un instant…', ecoute: 'Je t’écoute…', analyse: 'J’analyse…' };
+  arreter = ecouter({
     mode,
-    champ: $('champ'),
     surChange: ({ etat, texte }) => afficher(etat, titres[etat], mettreAuPropre(texte, PRENOMS)),
     surFin: (r) => {
       arreter = null;
-      $('champ').hidden = true;
       const propre = mettreAuPropre(r.texte, PRENOMS);
       donnees.essais.push({ mode, contexte, phase: phaseEssai, attendu, heure: new Date().toISOString(), ...r, propre });
       sauver();
@@ -178,8 +173,8 @@ const nu = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const pareil = (a, b) => nu(a) === nu(b);
 
 function rapport() {
-  const lignes = donnees.essais.map((e, i) =>
-    `${i + 1}. [${LETTRES[e.mode]}, ${e.contexte}, ${e.phase}] ${e.issue}, ${pareil(e.attendu, e.propre) ? 'identique' : 'différent'}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   corrigé : ${e.propre}\n   ${e.trace.join(' ')}`);
+  const lignes = [...anciens, ...donnees.essais].map((e, i) =>
+    `${i + 1}. [${LETTRES[e.mode]}, ${e.contexte}, ${e.phase}] ${e.issue}, ${pareil(mettreAuPropre(e.attendu, PRENOMS), e.propre ?? mettreAuPropre(e.texte, PRENOMS)) ? 'identique' : 'différent'}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   corrigé : ${e.propre ?? mettreAuPropre(e.texte, PRENOMS)}\n   ${e.trace.join(' ')}`);
   return [`Test micro, ${contexte}`, navigator.userAgent, ...lignes].join('\n');
 }
 
