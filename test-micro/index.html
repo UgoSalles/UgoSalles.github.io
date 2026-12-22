@@ -24,6 +24,7 @@
   h1 { font-size: 20px; margin: 0; }
   #contexte { font-size: 16px; color: var(--doux); }
   #moteur { margin: 8px 0 14px; font-size: 16px; min-height: 44px; }
+  #moteur progress[hidden] { display: none !important; }
   #moteur progress { display: block; width: 100%; height: 10px; margin-top: 6px; accent-color: var(--micro); }
   #consigne { margin: 0; color: var(--doux); font-size: 16px; }
   #phrase { margin: 2px 0 16px; font-size: 24px; line-height: 1.25; font-weight: 700; text-wrap: balance; min-height: 60px; }
@@ -44,7 +45,7 @@
   #micro { width: 88px; height: 88px; border: 0; border-radius: 50%; background: var(--micro); color: #fff; display: grid; place-items: center; }
   #micro svg { width: 40px; height: 40px; }
   #micro:active { transform: scale(.96); }
-  .ecoute #micro { background: var(--ecoute); box-shadow: 0 0 0 calc(4px + var(--niveau, 0) * 26px) #c81e4a50; }
+  .ecoute #micro { background: var(--ecoute); box-shadow: 0 0 0 calc(3px + var(--niveau, 0) * 9px) #c81e4a50; }
   .prepare #micro, .analyse #micro { background: var(--doux); }
 </style>
 </head>
