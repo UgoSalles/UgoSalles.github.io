@@ -1,0 +1,12 @@
+{
+  "name": "Test micro",
+  "short_name": "Test micro",
+  "lang": "fr",
+  "display": "standalone",
+  "orientation": "portrait",
+  "start_url": "./",
+  "scope": "./",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [{ "src": "icone-512.png", "sizes": "512x512", "type": "image/png" }]
+}
