@@ -1,151 +1,167 @@
-// Écoute : voix vers texte, sans aucun affichage. Une seule écoute à la fois.
-// Mode « simple » : écoute directe, arrêtée après un silence ou un second appui.
-// Mode « bip » : contournement du bug WebKit 321436 (commentaires 8 et 9). Le téléphone dit
-// un mot court, l'écoute démarre juste après, et on ne l'interrompt jamais nous-mêmes.
+// Écoute : voix vers texte, sans affichage. N'utilise pas la reconnaissance vocale de Safari
+// (sourde après la première phrase, bug WebKit 321436) : le micro est lu directement et le texte
+// est reconnu sur le téléphone par /planning-voix/moteur/.
 
-const Reco = window.SpeechRecognition || window.webkitSpeechRecognition;
+const MOTEUR = '/planning-voix/moteur/';
+const SANS_SON = 900; // ms sans aucun son réel avant de rouvrir le micro
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
-const DELAIS = {
-  autorisation: 30000, // temps de répondre à la demande d'accès au micro
-  rienEntendu: 12000, // aucune parole reconnue depuis le début de l'écoute
-  silence: 1800, // plus de nouveau texte : on considère la phrase finie
-  finForcee: 6000, // iOS n'a pas signalé la fin après le silence
-  motCourt: 3000, // la voix du téléphone n'a pas signalé sa fin
-};
+export function creerEcoute({ prenoms, surMoteur }) {
+  const ouvrier = new Worker(`${MOTEUR}ouvrier.js`);
+  let etatMoteur = 'chargement';
+  let micro = null; // { flux, contexte, piste }
+  let ecoute = null;
+  let compteur = 0;
 
-export const disponible = Boolean(Reco);
-
-const ERREURS = {
-  'not-allowed': 'Le micro est refusé. Autorise-le dans les réglages du site.',
-  'service-not-allowed': 'iOS refuse la reconnaissance vocale ici. Vérifie que Siri ou la Dictée est activé.',
-  'audio-capture': 'Le micro ne répond pas.',
-  network: 'La reconnaissance vocale a besoin d’internet.',
-  'language-not-supported': 'Le français n’est pas disponible pour la reconnaissance vocale.',
-};
-
-/**
- * Lance une écoute. `surChange({etat, texte})` suit la progression ;
- * `surFin({issue, texte, message, duree, premierTexte, trace})` est appelé une fois, toujours.
- * Renvoie une fonction d'arrêt (second appui).
- */
-export function ecouter({ mode, surChange, surFin }) {
-  const debut = performance.now();
-  const trace = [];
-  const minuteurs = {};
-  let reco = null;
-  let texte = '';
-  let premierTexte = null;
-  let erreur = null;
-  let fini = false;
-
-  const ms = () => Math.round(performance.now() - debut);
-  const noter = (nom) => trace.push(`${nom}@${ms()}`);
-  const armer = (nom, delai, action) => {
-    clearTimeout(minuteurs[nom]);
-    minuteurs[nom] = setTimeout(action, delai);
-  };
-
-  const terminer = (cause) => {
-    if (fini) return;
-    fini = true;
-    noter(cause);
-    Object.values(minuteurs).forEach(clearTimeout);
-    // iOS n'a pas rendu la main : on coupe pour ne pas garder le micro ouvert.
-    if (cause !== 'end' && reco) {
-      try { reco.abort(); } catch { /* déjà arrêtée */ }
-    }
-    let issue = 'ok';
-    let message = '';
-    if (!texte) {
-      const muet = erreur === null || erreur === 'no-speech' || erreur === 'aborted';
-      issue = muet ? 'rien' : 'erreur';
-      message = muet ? 'Je n’ai rien entendu.' : ERREURS[erreur] ?? `Erreur : ${erreur}`;
-    }
-    surFin({ issue, texte, message, duree: ms(), premierTexte, trace });
-  };
-
-  const demarrer = () => {
-    if (fini) return;
-    reco = new Reco();
-    reco.lang = 'fr-FR';
-    reco.interimResults = true;
-    reco.continuous = false;
-    reco.maxAlternatives = 1;
-
-    for (const nom of ['start', 'audiostart', 'speechstart', 'speechend', 'audioend']) {
-      reco.addEventListener(nom, () => {
-        if (fini) return;
-        noter(nom);
-        if (nom === 'start') {
-          surChange({ etat: 'ecoute', texte });
-          armer('rien', DELAIS.rienEntendu, () => terminer('sourd'));
-        }
-      });
-    }
-    reco.addEventListener('result', (e) => {
-      if (fini) return;
-      const nouveau = Array.from(e.results, (r) => r[0].transcript).join(' ').replace(/\s+/g, ' ').trim();
-      if (!nouveau || nouveau === texte) return;
-      if (premierTexte === null) {
-        premierTexte = ms();
-        noter('result');
-      }
-      texte = nouveau;
-      clearTimeout(minuteurs.rien);
-      surChange({ etat: 'ecoute', texte });
-      armer('silence', DELAIS.silence, () => {
-        surChange({ etat: 'analyse', texte });
-        if (mode === 'simple') reco.stop();
-        armer('fin', DELAIS.finForcee, () => terminer('fin-forcee'));
-      });
-    });
-    reco.addEventListener('error', (e) => {
-      if (fini) return;
-      erreur = e.error;
-      noter(`error:${e.error}`);
-      // Certaines erreurs ne sont jamais suivies de « end ».
-      armer('fin', 500, () => terminer('fin-apres-erreur'));
-    });
-    reco.addEventListener('end', () => terminer('end'));
-
-    armer('rien', DELAIS.autorisation, () => terminer('sans-depart'));
-    try {
-      reco.start();
-      noter('demande');
-    } catch (e) {
-      erreur = e.name;
-      terminer('refus');
+  ouvrier.onmessage = ({ data }) => {
+    if (data.type === 'progression') surMoteur({ etat: 'chargement', part: data.part });
+    else if (data.type === 'pret') { etatMoteur = 'pret'; surMoteur({ etat: 'pret' }); }
+    else if (data.type === 'panne') {
+      etatMoteur = 'panne';
+      surMoteur({ etat: 'panne', message: data.message });
+      ecoute?.finir({ texte: '', cause: 'panne', message: `La reconnaissance vocale n’a pas démarré : ${data.message}` });
+    } else if (ecoute && data.id === ecoute.id) {
+      if (data.type === 'texte') ecoute.texte(data.texte);
+      if (data.type === 'termine') ecoute.finir(data);
     }
   };
+  ouvrier.onerror = (e) => ouvrier.onmessage({ data: { type: 'panne', message: e.message || 'fichier introuvable' } });
+  ouvrier.postMessage({ type: 'charger', prenoms });
 
-  surChange({ etat: 'prepare', texte });
-  if (mode === 'bip' && 'speechSynthesis' in window) {
-    let lance = false;
-    const suite = (cause) => {
-      if (lance) return;
-      lance = true;
-      clearTimeout(minuteurs.mot);
-      noter(cause);
-      demarrer();
-    };
-    const mot = new SpeechSynthesisUtterance('Oui');
-    mot.lang = 'fr-FR';
-    mot.rate = 1.3;
-    mot.onend = () => suite('mot-fini');
-    mot.onerror = () => suite('mot-erreur');
-    armer('mot', DELAIS.motCourt, () => suite('mot-bloque'));
-    speechSynthesis.speak(mot);
-  } else {
-    demarrer();
+  function fermerMicro() {
+    if (!micro) return;
+    micro.piste.stop();
+    micro.contexte.close().catch(() => {});
+    micro = null;
   }
 
-  return () => {
-    if (fini || !reco) return;
-    noter('appui');
-    if (mode === 'simple') {
-      reco.stop();
-      armer('fin', 2000, () => terminer('fin-forcee'));
+  const utilisable = () => micro && micro.piste.readyState === 'live' && micro.contexte.state !== 'closed';
+
+  async function ouvrirMicro(noter) {
+    // Le contexte doit être créé pendant l'appui, avant toute attente.
+    const contexte = new (window.AudioContext || window.webkitAudioContext)();
+    const reprise = contexte.resume();
+    try {
+      const flux = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      noter('micro-ouvert');
+      await Promise.race([reprise, pause(800)]);
+      await contexte.audioWorklet.addModule(`${MOTEUR}capteur.js`);
+      const source = contexte.createMediaStreamSource(flux);
+      const capteur = new AudioWorkletNode(contexte, 'capteur');
+      const muet = contexte.createGain(); // relié à la sortie pour que Safari fasse tourner le capteur
+      muet.gain.value = 0;
+      source.connect(capteur).connect(muet).connect(contexte.destination);
+      const piste = flux.getAudioTracks()[0];
+      capteur.port.onmessage = ({ data }) => ecoute?.son(data, contexte.sampleRate);
+      micro = { flux, contexte, piste };
+    } catch (e) {
+      contexte.close().catch(() => {});
+      throw e;
     }
-    // En mode « bip », interrompre rendrait les écoutes suivantes sourdes : on laisse finir.
-  };
+  }
+
+  /** Lance une écoute. surFin est toujours appelé une fois. Renvoie la fonction d'arrêt. */
+  function ecouter({ surChange, surFin }) {
+    const debut = performance.now();
+    const trace = [];
+    const noter = (nom) => trace.push(`${nom}@${Math.round(performance.now() - debut)}`);
+    const id = ++compteur;
+    let texte = '';
+    let sonRecu = false;
+    let fini = false;
+    let essais = 0;
+    let garde;
+
+    const surveiller = () => {
+      clearTimeout(garde);
+      garde = setTimeout(async () => {
+        if (fini || sonRecu) return;
+        essais += 1;
+        noter(`muet(${micro?.contexte.state},${micro?.piste.readyState},${micro?.piste.muted ? 'coupe' : 'actif'})`);
+        fermerMicro();
+        if (essais > 2) {
+          ecoute.finir({ texte: '', cause: 'muet', message: 'Le micro ne répond pas. Ferme l’appli, rouvre-la et réessaie.' });
+          return;
+        }
+        await demarrer();
+      }, SANS_SON);
+    };
+
+    const demarrer = async () => {
+      try {
+        if (utilisable()) {
+          micro.piste.enabled = true;
+          noter(`micro-garde(${micro.contexte.state})`);
+          await Promise.race([micro.contexte.resume(), pause(500)]);
+        } else {
+          fermerMicro();
+          await ouvrirMicro(noter);
+        }
+        if (fini) { reposer(); return; }
+        surveiller();
+      } catch (e) {
+        noter(`refus:${e.name}`);
+        const refuse = e.name === 'NotAllowedError';
+        ecoute?.finir({ texte: '', cause: e.name, message: refuse ? 'Le micro est refusé. Autorise-le pour ce site.' : `Le micro ne répond pas (${e.name}).` });
+      }
+    };
+
+    const reposer = () => {
+      // La piste est coupée mais gardée : la rouvrir ferait réapparaître la demande d'autorisation.
+      if (!micro || ecoute) return;
+      micro.piste.enabled = false;
+      micro.contexte.suspend().catch(() => {});
+    };
+
+    ecoute?.finir({ texte: '', cause: 'remplacee', message: '' });
+    ecoute = {
+      id,
+      son(echantillons, frequence) {
+        let max = 0;
+        for (const x of echantillons) { const a = Math.abs(x); if (a > max) max = a; }
+        if (!sonRecu) {
+          if (max === 0) return; // iOS envoie parfois du silence parfait : ce n'est pas encore le micro
+          sonRecu = true;
+          noter('son');
+          surChange({ etat: 'ecoute', texte });
+        }
+        surChange({ niveau: max });
+        ouvrier.postMessage({ type: 'son', id, echantillons, frequence }, [echantillons.buffer]);
+      },
+      texte(t) {
+        if (!texte) noter('texte');
+        texte = t;
+        surChange({ etat: 'ecoute', texte });
+      },
+      finir({ texte: final, cause, message }) {
+        if (fini) return;
+        fini = true;
+        clearTimeout(garde);
+        noter(cause);
+        ecoute = null;
+        reposer();
+        const issue = final ? 'ok' : message ? 'erreur' : 'rien';
+        surFin({ issue, texte: final, message: message || (final ? '' : 'Je n’ai rien entendu.'), trace });
+      },
+    };
+    const courante = ecoute;
+    surChange({ etat: 'prepare', texte });
+    ouvrier.postMessage({ type: 'debut', id });
+    demarrer();
+
+    return () => {
+      if (fini) return;
+      noter('appui');
+      surChange({ etat: 'analyse', texte });
+      if (etatMoteur !== 'pret' || !sonRecu) courante.finir({ texte: '', cause: 'arret' });
+      else {
+        ouvrier.postMessage({ type: 'fin', id });
+        setTimeout(() => courante.finir({ texte, cause: 'fin-forcee' }), 5000);
+      }
+    };
+  }
+
+  return { ecouter, get etatMoteur() { return etatMoteur; } };
 }
