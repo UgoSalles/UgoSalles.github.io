@@ -45,6 +45,12 @@ const CAS = [
   ['demain Léo part à 16h et ma ne vient pas', 'demain Léo part à 16h Emma ne vient pas'],
   ['Emma ne vient pas vendredi', 'Emma ne vient pas vendredi'],
   ['c’est Tom à la place d’Emma', 'c’est Tom à la place d’Emma'],
+  ['Vendredi, cet homme à la place d’Emma', 'Vendredi, c’est Tom à la place d’Emma'],
+  ['Demain Léopard à seize heures', 'Demain Léo part à 16h'],
+  ['Tom part à dix-sept heures mois le quart', 'Tom part à 16h45'],
+  ['Tom part à dix-sept heures au moins le quart', 'Tom part à 16h45'],
+  ['de seize heures trente à dix-huit, heures trente', 'de 16h30 à 18h30'],
+  ['cette semaine Emma ne vient pas', 'cette semaine Emma ne vient pas'],
   // un prénom seulement proche n'est pas remplacé : l'appli devra poser la question
   ['Théo arrive à 9h', 'Théo arrive à 9h'],
 ];

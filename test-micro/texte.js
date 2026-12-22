@@ -39,6 +39,9 @@ function heuresEnChiffres(texte) {
   return texte
     // « cet heures », « cette heures » : la dictée a mal entendu « sept heures ».
     .replace(mot('(?:cet|cette|set) heures'), '7 heures')
+    // « 17 heures mois le quart », « dix-huit, heures trente »
+    .replace(/(heures?|h) (?:au moins|mois|moi) le quart/giu, '$1 moins le quart')
+    .replace(/(\d), (?=heures?(?!\p{L}))/giu, '$1 ')
     .replace(mot('midi'), '12 heures')
     .replace(mot('minuit'), '0 heures')
     .replace(/(?<![\p{N}:])([01]?\d|2[0-4])\s*:\s*([0-5]\d)(?![\p{N}:])/gu, (_, h, m) => heure(+h, +m))
@@ -95,6 +98,12 @@ function prenomsReconnus(texte, prenoms) {
   const parSon = new Map();
   for (const p of prenoms) if (!parSon.has(son(p))) parSon.set(son(p), p);
   const connus = new Set(prenoms.map(sansAccent));
+  // Prénom collé au mot voisin : « cet homme » pour « c'est Tom », « Léopard » pour « Léo part ».
+  const colles = new Map();
+  for (const p of prenoms) {
+    colles.set(son(`cé${p}`), `c’est ${p}`);
+    colles.set(son(`${p}part`), `${p} part`);
+  }
 
   const morceaux = texte.split(/([\p{L}]+)/u); // les mots sont aux indices impairs
   const sortie = [];
@@ -110,7 +119,10 @@ function prenomsReconnus(texte, prenoms) {
     if (suivant && /^[ '’-]$/.test(morceaux[i + 1]) && !connus.has(sansAccent(suivant))) {
       const p = parSon.get(son(m, { enTete: true }) + son(suivant));
       if (p) { sortie.push(p); i += 2; continue; }
+      const colle = colles.get(son(m + suivant));
+      if (colle) { sortie.push(colle); i += 2; continue; }
     }
+    if (!PROTEGES.has(sansAccent(m)) && colles.has(son(m))) { sortie.push(colles.get(son(m))); continue; }
     const p = PROTEGES.has(sansAccent(m)) ? undefined : parSon.get(son(m));
     if (!p) { sortie.push(m); continue; }
     // « une tome » : l'article vient de la dictée, pas de la phrase.

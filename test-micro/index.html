@@ -23,9 +23,8 @@
   .haut { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   h1 { font-size: 20px; margin: 0; }
   #contexte { font-size: 16px; color: var(--doux); }
-  .modes { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 16px; background: var(--fond); border-radius: 12px; padding: 3px; }
-  .modes button { border: 0; background: none; border-radius: 10px; }
-  .modes button[aria-pressed=true] { background: var(--encre); color: #fff; font-weight: 600; }
+  #moteur { margin: 8px 0 14px; font-size: 16px; min-height: 44px; }
+  #moteur progress { display: block; width: 100%; height: 10px; margin-top: 6px; accent-color: var(--micro); }
   #consigne { margin: 0; color: var(--doux); font-size: 16px; }
   #phrase { margin: 2px 0 16px; font-size: 24px; line-height: 1.25; font-weight: 700; text-wrap: balance; min-height: 60px; }
   #resultat { border-radius: 16px; background: var(--fond); padding: 14px 16px; min-height: 112px; }
@@ -45,18 +44,13 @@
   #micro { width: 88px; height: 88px; border: 0; border-radius: 50%; background: var(--micro); color: #fff; display: grid; place-items: center; }
   #micro svg { width: 40px; height: 40px; }
   #micro:active { transform: scale(.96); }
-  .ecoute #micro { background: var(--ecoute); animation: onde 1.4s ease-out infinite; }
+  .ecoute #micro { background: var(--ecoute); box-shadow: 0 0 0 calc(4px + var(--niveau, 0) * 26px) #c81e4a50; }
   .prepare #micro, .analyse #micro { background: var(--doux); }
-  @keyframes onde { from { box-shadow: 0 0 0 0 #c81e4a80; } to { box-shadow: 0 0 0 22px #c81e4a00; } }
-  @media (prefers-reduced-motion: reduce) { .ecoute #micro { animation: none; box-shadow: 0 0 0 8px #c81e4a40; } }
 </style>
 </head>
 <body>
   <div class="haut"><h1>Test micro</h1><span id="contexte"></span></div>
-  <div class="modes" role="group" aria-label="Type d’écoute">
-    <button data-mode="simple">Test A</button>
-    <button data-mode="bip">Test B</button>
-  </div>
+  <p id="moteur" role="status"><span></span><progress max="1" value="0"></progress></p>
   <p id="consigne"></p>
   <p id="phrase"></p>
   <div id="resultat" aria-live="polite"><p id="etat"></p><p id="texte"></p></div>
@@ -69,8 +63,8 @@
     </button>
   </div>
 <script type="module">
-import { ecouter, disponible } from './ecoute.js?v=2';
-import { mettreAuPropre } from './texte.js?v=2';
+import { creerEcoute } from './ecoute.js?v=4';
+import { mettreAuPropre } from './texte.js?v=4';
 
 const PHRASES = [
   'Demain, je garde Emma de 14h à 18h',
@@ -86,18 +80,14 @@ const PHRASES = [
 ];
 // Prénoms fictifs. Dans l'appli, ce sera la liste des enfants enregistrés.
 const PRENOMS = ['Léo', 'Emma', 'Tom'];
-const CLE = 'planning-voix:test-micro:v2';
+const CLE = 'planning-voix:test-micro:v4';
 const $ = (id) => document.getElementById(id);
 const ecranAccueil = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const contexte = ecranAccueil ? 'Écran d’accueil' : 'Navigateur';
 
-const vide = () => ({ mode: 'bip', essais: [] });
+const vide = () => ({ essais: [] });
 let donnees;
 try { donnees = JSON.parse(localStorage.getItem(CLE)) ?? vide(); } catch { donnees = vide(); }
-if (donnees.mode === 'clavier') donnees.mode = 'bip';
-// Essais du premier test, gardés pour le rapport.
-let anciens = [];
-try { anciens = JSON.parse(localStorage.getItem('planning-voix:test-micro:v1'))?.essais ?? []; } catch { /* illisible */ }
 const sauver = () => { try { localStorage.setItem(CLE, JSON.stringify(donnees)); } catch { /* stockage plein ou refusé */ } };
 
 // Un essai est « après pause » si la page a été cachée (verrouillage, autre appli) depuis son ouverture.
@@ -107,7 +97,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') phase = 'après pause';
 });
 
-const duMode = () => donnees.essais.filter((e) => e.mode === donnees.mode && e.contexte === contexte);
+const duMode = () => donnees.essais;
 
 function afficher(etat, titre, texte = '') {
   document.body.className = etat;
@@ -119,7 +109,6 @@ function afficher(etat, titre, texte = '') {
 function rafraichir() {
   const n = duMode().length;
   $('contexte').textContent = contexte;
-  document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === donnees.mode));
   $('consigne').textContent = `Phrase ${(n % PHRASES.length) + 1} sur ${PHRASES.length}, à lire à voix haute`;
   $('phrase').textContent = PHRASES[n % PHRASES.length];
   $('bilan').replaceChildren(...['ouverture', 'après pause'].map((p) => {
@@ -132,24 +121,32 @@ function rafraichir() {
   }));
 }
 
+const ecoute = creerEcoute({
+  prenoms: PRENOMS,
+  surMoteur: ({ etat, part, message }) => {
+    const [texte, barre] = $('moteur').children;
+    texte.textContent = {
+      chargement: `Préparation de la voix, une seule fois : ${Math.round((part ?? 0) * 100)} %`,
+      pret: 'La voix est prête. Rien ne quitte ton téléphone.',
+      panne: `La voix n’a pas démarré : ${message}`,
+    }[etat];
+    barre.hidden = etat !== 'chargement';
+    barre.value = part ?? 0;
+  },
+});
 const PRET = 'Prêt. Touche le micro et lis la phrase.';
 
-// Garde le clavier ouvert pendant l'appui, sinon l'écoute se termine puis repart aussitôt.
-$('micro').onmousedown = (e) => e.preventDefault();
 $('micro').onclick = () => {
   if (arreter) { arreter(); return; }
-  if (!disponible) { afficher('erreur', 'La reconnaissance vocale n’existe pas ici.'); return; }
   const attendu = $('phrase').textContent;
-  const { mode } = donnees;
   const phaseEssai = phase;
-  const titres = { prepare: 'Un instant…', ecoute: 'Je t’écoute…', analyse: 'J’analyse…' };
-  arreter = ecouter({
-    mode,
-    surChange: ({ etat, texte }) => afficher(etat, titres[etat], mettreAuPropre(texte, PRENOMS)),
+  const titres = { prepare: 'J’ouvre le micro…', ecoute: 'Parle, je t’écoute…', analyse: 'J’analyse…' };
+  arreter = ecoute.ecouter({
+    surChange: ({ etat, texte, niveau }) => (niveau !== undefined ? $('micro').style.setProperty('--niveau', Math.min(1, niveau * 3)) : afficher(etat, titres[etat], mettreAuPropre(texte, PRENOMS))),
     surFin: (r) => {
       arreter = null;
       const propre = mettreAuPropre(r.texte, PRENOMS);
-      donnees.essais.push({ mode, contexte, phase: phaseEssai, attendu, heure: new Date().toISOString(), ...r, propre });
+      donnees.essais.push({ contexte, phase: phaseEssai, attendu, heure: new Date().toISOString(), ...r, propre });
       sauver();
       rafraichir();
       if (r.issue === 'ok') afficher('ok', 'J’ai entendu :', propre);
@@ -158,23 +155,12 @@ $('micro').onclick = () => {
   });
 };
 
-document.querySelectorAll('[data-mode]').forEach((b) => {
-  b.onclick = () => {
-    if (arreter) return;
-    donnees.mode = b.dataset.mode;
-    sauver();
-    rafraichir();
-    afficher('pret', PRET);
-  };
-});
-
-const LETTRES = { simple: 'A', bip: 'B', clavier: 'C' };
 const nu = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const pareil = (a, b) => nu(a) === nu(b);
 
 function rapport() {
-  const lignes = [...anciens, ...donnees.essais].map((e, i) =>
-    `${i + 1}. [${LETTRES[e.mode]}, ${e.contexte}, ${e.phase}] ${e.issue}, ${pareil(mettreAuPropre(e.attendu, PRENOMS), e.propre ?? mettreAuPropre(e.texte, PRENOMS)) ? 'identique' : 'différent'}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   corrigé : ${e.propre ?? mettreAuPropre(e.texte, PRENOMS)}\n   ${e.trace.join(' ')}`);
+  const lignes = donnees.essais.map((e, i) =>
+    `${i + 1}. [${e.contexte}, ${e.phase}] ${e.issue}, ${pareil(mettreAuPropre(e.attendu, PRENOMS), e.propre ?? mettreAuPropre(e.texte, PRENOMS)) ? 'identique' : 'différent'}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   corrigé : ${e.propre ?? mettreAuPropre(e.texte, PRENOMS)}\n   ${e.trace.join(' ')}`);
   return [`Test micro, ${contexte}`, navigator.userAgent, ...lignes].join('\n');
 }
 
@@ -202,7 +188,7 @@ $('effacer').onclick = () => {
   clearTimeout(confirmer);
   confirmer = null;
   $('effacer').textContent = 'Effacer';
-  donnees = { ...vide(), mode: donnees.mode };
+  donnees = vide();
   sauver();
   rafraichir();
   afficher('pret', PRET);
