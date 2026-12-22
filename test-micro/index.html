@@ -23,7 +23,7 @@
   .haut { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
   h1 { font-size: 20px; margin: 0; }
   #contexte { font-size: 16px; color: var(--doux); }
-  .modes { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 16px; background: var(--fond); border-radius: 12px; padding: 3px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr 1.5fr; margin: 12px 0 16px; background: var(--fond); border-radius: 12px; padding: 3px; }
   .modes button { border: 0; background: none; border-radius: 10px; }
   .modes button[aria-pressed=true] { background: var(--encre); color: #fff; font-weight: 600; }
   #consigne { margin: 0; color: var(--doux); font-size: 16px; }
@@ -31,6 +31,8 @@
   #resultat { border-radius: 16px; background: var(--fond); padding: 14px 16px; min-height: 112px; }
   #etat { margin: 0; font-weight: 600; }
   #texte { margin: 4px 0 0; font-size: 21px; line-height: 1.3; overflow-wrap: anywhere; }
+  #champ { width: 100%; margin-top: 8px; padding: 10px 12px; font: 21px/1.3 -apple-system, system-ui, sans-serif; color: var(--encre);
+    background: #fff; border: 2px solid var(--micro); border-radius: 10px; resize: none; }
   .erreur #etat { color: var(--ecoute); }
   .ok #etat { color: var(--ok); }
   #bilan { margin: 14px 0 0; padding: 0; list-style: none; font-size: 16px; }
@@ -55,11 +57,13 @@
   <div class="haut"><h1>Test micro</h1><span id="contexte"></span></div>
   <div class="modes" role="group" aria-label="Type d’écoute">
     <button data-mode="simple">Test A</button>
-    <button data-mode="bip">Test B (dit « Oui »)</button>
+    <button data-mode="bip">Test B</button>
+    <button data-mode="clavier">Test C, clavier</button>
   </div>
   <p id="consigne"></p>
   <p id="phrase"></p>
-  <div id="resultat" aria-live="polite"><p id="etat"></p><p id="texte"></p></div>
+  <div id="resultat" aria-live="polite"><p id="etat"></p><p id="texte"></p>
+    <textarea id="champ" rows="3" hidden enterkeyhint="done" autocomplete="off" aria-label="Phrase dictée"></textarea></div>
   <ul id="bilan"></ul>
   <div class="outils"><button id="copier">Copier les résultats</button><button id="effacer">Effacer</button></div>
   <textarea id="rapport" readonly hidden aria-label="Résultats à copier"></textarea>
@@ -69,26 +73,30 @@
     </button>
   </div>
 <script type="module">
-import { ecouter, disponible } from './ecoute.js';
+import { ecouter, disponible } from './ecoute.js?v=2';
+import { dicter } from './dictee.js?v=2';
+import { mettreAuPropre } from './texte.js?v=2';
 
 const PHRASES = [
-  'Demain, je garde Emma de 14 heures à 18 heures',
-  'Mercredi 13, Léo arrive à 9 heures au lieu de 8 heures',
+  'Demain, je garde Emma de 14h à 18h',
+  'Mercredi 13, Léo arrive à 9h au lieu de 8h',
   'Emma ne vient pas vendredi',
-  'Léo vient tous les lundis et mardis de 8 heures à 17 heures 30',
-  'Jeudi, Tom de 7 heures 30 à 8 heures 30 et de 16 heures 30 à 18 heures 30',
+  'Léo vient tous les lundis et mardis de 8h à 17h30',
+  'Jeudi, Tom de 7h30 à 8h30 et de 16h30 à 18h30',
   'Léo est en vacances du 8 au 19 février',
-  'Demain Léo part à 16 heures et Emma ne vient pas',
+  'Demain Léo part à 16h et Emma ne vient pas',
   'Vendredi, c’est Tom à la place d’Emma',
-  'Lundi prochain, Tom part à 17 heures moins le quart',
+  'Lundi prochain, Tom part à 16h45',
   'Annule la dernière modification',
 ];
-const CLE = 'planning-voix:test-micro:v1';
+// Prénoms fictifs. Dans l'appli, ce sera la liste des enfants enregistrés.
+const PRENOMS = ['Léo', 'Emma', 'Tom'];
+const CLE = 'planning-voix:test-micro:v2';
 const $ = (id) => document.getElementById(id);
 const ecranAccueil = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 const contexte = ecranAccueil ? 'Écran d’accueil' : 'Navigateur';
 
-const vide = () => ({ mode: 'simple', essais: [] });
+const vide = () => ({ mode: 'clavier', essais: [] });
 let donnees;
 try { donnees = JSON.parse(localStorage.getItem(CLE)) ?? vide(); } catch { donnees = vide(); }
 const sauver = () => { try { localStorage.setItem(CLE, JSON.stringify(donnees)); } catch { /* stockage plein ou refusé */ } };
@@ -127,22 +135,29 @@ function rafraichir() {
 
 const PRET = 'Prêt. Touche le micro et lis la phrase.';
 
+// Garde le clavier ouvert pendant l'appui, sinon l'écoute se termine puis repart aussitôt.
+$('micro').onmousedown = (e) => e.preventDefault();
 $('micro').onclick = () => {
   if (arreter) { arreter(); return; }
-  if (!disponible) { afficher('erreur', 'La reconnaissance vocale n’existe pas ici.'); return; }
+  if (donnees.mode !== 'clavier' && !disponible) { afficher('erreur', 'La reconnaissance vocale n’existe pas ici.'); return; }
   const attendu = $('phrase').textContent;
   const { mode } = donnees;
   const phaseEssai = phase;
-  const titres = { prepare: 'Un instant…', ecoute: 'Je t’écoute…', analyse: 'J’analyse…' };
-  arreter = ecouter({
+  const titres = { prepare: 'Un instant…', clavier: 'Touche le micro du clavier, puis parle.', ecoute: 'Je t’écoute…', analyse: 'J’analyse…' };
+  const auClavier = mode === 'clavier';
+  $('champ').hidden = !auClavier;
+  arreter = (auClavier ? dicter : ecouter)({
     mode,
-    surChange: ({ etat, texte }) => afficher(etat, titres[etat], texte),
+    champ: $('champ'),
+    surChange: ({ etat, texte }) => afficher(etat, titres[etat], mettreAuPropre(texte, PRENOMS)),
     surFin: (r) => {
       arreter = null;
-      donnees.essais.push({ mode, contexte, phase: phaseEssai, attendu, heure: new Date().toISOString(), ...r });
+      $('champ').hidden = true;
+      const propre = mettreAuPropre(r.texte, PRENOMS);
+      donnees.essais.push({ mode, contexte, phase: phaseEssai, attendu, heure: new Date().toISOString(), ...r, propre });
       sauver();
       rafraichir();
-      if (r.issue === 'ok') afficher('ok', 'J’ai entendu :', r.texte);
+      if (r.issue === 'ok') afficher('ok', 'J’ai entendu :', propre);
       else afficher('erreur', r.message, 'Touche le micro pour continuer.');
     },
   });
@@ -158,9 +173,13 @@ document.querySelectorAll('[data-mode]').forEach((b) => {
   };
 });
 
+const LETTRES = { simple: 'A', bip: 'B', clavier: 'C' };
+const nu = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const pareil = (a, b) => nu(a) === nu(b);
+
 function rapport() {
   const lignes = donnees.essais.map((e, i) =>
-    `${i + 1}. [${e.mode === 'simple' ? 'A' : 'B'}, ${e.contexte}, ${e.phase}] ${e.issue}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   ${e.trace.join(' ')}`);
+    `${i + 1}. [${LETTRES[e.mode]}, ${e.contexte}, ${e.phase}] ${e.issue}, ${pareil(e.attendu, e.propre) ? 'identique' : 'différent'}\n   lu : ${e.attendu}\n   entendu : ${e.texte || e.message}\n   corrigé : ${e.propre}\n   ${e.trace.join(' ')}`);
   return [`Test micro, ${contexte}`, navigator.userAgent, ...lignes].join('\n');
 }
 
